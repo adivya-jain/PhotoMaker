@@ -1,5 +1,4 @@
 import io
-import math
 
 import streamlit as st
 from PIL import Image, ImageDraw, ImageOps
@@ -8,6 +7,14 @@ from PIL import Image, ImageDraw, ImageOps
 DPI = 300
 A4_MM = (210.0, 297.0)
 DEFAULT_W_MM, DEFAULT_H_MM = 35.0, 45.0  # standard passport size (India/UK/EU)
+
+# border name -> thickness in mm (drawn inside the photo edge, so size stays exact)
+BORDERS = {
+    "None": 0.0,
+    "Thin": 0.2,
+    "Little thick": 0.5,
+    "Thick": 1.0,
+}
 
 
 def mm_to_px(mm: float) -> int:
@@ -39,37 +46,46 @@ def grid_size(w_mm, h_mm, margin_mm, gap_mm):
     return max(cols, 0), max(rows, 0)
 
 
-def build_pages(photo, w_mm, h_mm, count, margin_mm, gap_mm, border, rotate):
-    """Place photos from the top-left corner, row by row, on A4 pages."""
+def build_pages(items, w_mm, h_mm, margin_mm, gap_mm, border_mm, rotate):
+    """items: list of (cropped PIL photo, count).
+    All photos are placed one after another from the top-left corner,
+    row by row, so no space is wasted between different people."""
     cols, rows = grid_size(w_mm, h_mm, margin_mm, gap_mm)
+    do_rotate = False
     if rotate:
-        # swap each photo by 90 degrees if that fits more per page
         rc, rr = grid_size(h_mm, w_mm, margin_mm, gap_mm)
         if rc * rr > cols * rows:
-            photo = photo.rotate(90, expand=True)
+            do_rotate = True
             w_mm, h_mm, cols, rows = h_mm, w_mm, rc, rr
     per_page = cols * rows
     if per_page == 0:
         raise ValueError("Photo size is too large for an A4 page.")
 
     pw, ph = mm_to_px(w_mm), mm_to_px(h_mm)
-    photo = photo.resize((pw, ph), Image.LANCZOS)
-    page_px = (mm_to_px(A4_MM[0]), mm_to_px(A4_MM[1]))
+    bw = mm_to_px(border_mm) if border_mm > 0 else 0
 
-    pages, placed = [], 0
-    while placed < count:
+    sequence = []
+    for photo, n in items:
+        if do_rotate:
+            photo = photo.rotate(90, expand=True)
+        photo = photo.resize((pw, ph), Image.LANCZOS)
+        if bw:
+            ImageDraw.Draw(photo).rectangle(
+                [0, 0, pw - 1, ph - 1], outline=(90, 90, 90), width=max(bw, 1)
+            )
+        sequence.extend([photo] * n)
+
+    page_px = (mm_to_px(A4_MM[0]), mm_to_px(A4_MM[1]))
+    pages = []
+    for start in range(0, len(sequence), per_page):
         page = Image.new("RGB", page_px, "white")
-        draw = ImageDraw.Draw(page)
-        for i in range(min(per_page, count - placed)):
+        for i, photo in enumerate(sequence[start:start + per_page]):
             r, c = divmod(i, cols)
             x = mm_to_px(margin_mm + c * (w_mm + gap_mm))
             y = mm_to_px(margin_mm + r * (h_mm + gap_mm))
             page.paste(photo, (x, y))
-            if border:
-                draw.rectangle([x, y, x + pw - 1, y + ph - 1], outline=(150, 150, 150), width=1)
         pages.append(page)
-        placed += per_page
-    return pages, per_page
+    return pages, per_page, len(sequence)
 
 
 def pages_to_pdf(pages):
@@ -82,17 +98,21 @@ def pages_to_pdf(pages):
 def main():
     st.set_page_config(page_title="Passport Photo Maker", page_icon="📷", layout="wide")
     st.title("📷 Passport Photo Maker")
-    st.caption("Upload a photo, choose size and count, and download a print-ready A4 PDF.")
+    st.caption("Upload one or more photos, set size and count for each, and download a print-ready A4 PDF.")
 
-    uploaded = st.file_uploader("Upload photograph", type=["jpg", "jpeg", "png", "webp"])
+    uploaded = st.file_uploader(
+        "Upload photographs (you can select multiple)",
+        type=["jpg", "jpeg", "png", "webp"],
+        accept_multiple_files=True,
+    )
     if not uploaded:
-        st.info("Upload a photo to begin.")
+        st.info("Upload at least one photo to begin.")
         return
 
     side, main_col = st.columns([1, 2])
 
     with side:
-        st.subheader("Settings")
+        st.subheader("Size & layout")
         unit = st.radio("Unit", ["mm", "cm", "inch"], horizontal=True)
         factor = {"mm": 1.0, "cm": 10.0, "inch": 25.4}[unit]
         step = {"mm": 1.0, "cm": 0.1, "inch": 0.05}[unit]
@@ -100,18 +120,13 @@ def main():
         c1, c2 = st.columns(2)
         w = c1.number_input(f"Width ({unit})", min_value=step, value=round(DEFAULT_W_MM / factor, 2), step=step)
         h = c2.number_input(f"Height ({unit})", min_value=step, value=round(DEFAULT_H_MM / factor, 2), step=step)
-        count = st.number_input("Number of photos", min_value=1, max_value=500, value=8, step=1)
 
-        with st.expander("Layout options"):
+        border_name = st.selectbox("Border", list(BORDERS.keys()), index=1)
+
+        with st.expander("More layout options"):
             margin = st.number_input("Page margin (mm)", 0.0, 30.0, 5.0, 0.5)
             gap = st.number_input("Gap between photos (mm)", 0.0, 20.0, 2.0, 0.5)
-            border = st.checkbox("Thin cutting border", value=True)
             rotate = st.checkbox("Rotate photos 90° if it fits more per page", value=False)
-
-        with st.expander("Crop / position"):
-            zoom = st.slider("Zoom", 1.0, 3.0, 1.0, 0.05)
-            x_off = st.slider("Horizontal position", 0.0, 1.0, 0.5, 0.01)
-            y_off = st.slider("Vertical position", 0.0, 1.0, 0.4, 0.01)
 
     w_mm, h_mm = w * factor, h * factor
     cols, rows = grid_size(w_mm, h_mm, margin, gap)
@@ -121,14 +136,36 @@ def main():
             st.error("This size does not fit on an A4 page. Reduce width/height or margin.")
             return
 
-        photo = crop_to_ratio(Image.open(uploaded), w_mm, h_mm, zoom, x_off, y_off)
-        pages, per_page = build_pages(photo, w_mm, h_mm, int(count), margin, gap, border, rotate)
+        st.subheader("Your photos")
+        items = []
+        for idx, f in enumerate(uploaded):
+            key = f"{idx}_{f.name}_{f.size}"
+            with st.container(border=True):
+                t, s = st.columns([1, 2])
+                original = Image.open(f)
+                t.image(original, caption=f.name, use_container_width=True)
+                count = s.number_input("Number of copies", 0, 500, 4, 1, key=f"n_{key}")
+                with s.expander("Crop / position"):
+                    zoom = st.slider("Zoom", 1.0, 3.0, 1.0, 0.05, key=f"z_{key}")
+                    x_off = st.slider("Horizontal position", 0.0, 1.0, 0.5, 0.01, key=f"x_{key}")
+                    y_off = st.slider("Vertical position", 0.0, 1.0, 0.4, 0.01, key=f"y_{key}")
+                if count > 0:
+                    items.append((crop_to_ratio(original, w_mm, h_mm, zoom, x_off, y_off), int(count)))
+
+        if not items:
+            st.warning("Set at least one photo's copies above 0.")
+            return
+
+        pages, per_page, total = build_pages(items, w_mm, h_mm, margin, gap, BORDERS[border_name], rotate)
 
         st.subheader("Preview")
-        st.image(pages[0], caption=f"Page 1 of {len(pages)}", use_container_width=True)
+        page_no = 1
+        if len(pages) > 1:
+            page_no = st.number_input("Preview page", 1, len(pages), 1, 1)
+        st.image(pages[page_no - 1], caption=f"Page {page_no} of {len(pages)}", use_container_width=True)
         st.success(
             f"{w_mm:.1f} × {h_mm:.1f} mm  |  {per_page} photos fit per A4 page  |  "
-            f"{int(count)} photos → {len(pages)} page(s)"
+            f"{total} photos → {len(pages)} page(s)"
         )
         st.download_button(
             "⬇️ Download A4 PDF",
