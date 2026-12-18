@@ -17,6 +17,20 @@ BORDERS = {
 }
 
 
+# background name -> RGB colour (common passport / visa backgrounds)
+BACKGROUNDS = {
+    "White": (255, 255, 255),
+    "Light blue": (191, 217, 242),
+    "Light grey": (230, 230, 230),
+}
+
+# background-removal models (downloaded automatically on first use)
+BG_MODELS = {
+    "Fast (silueta, lighter)": "silueta",
+    "Best for people (u2net_human_seg, heavier)": "u2net_human_seg",
+}
+
+
 def mm_to_px(mm: float) -> int:
     return round(mm / 25.4 * DPI)
 
@@ -36,6 +50,31 @@ def crop_to_ratio(img, w_mm, h_mm, zoom=1.0, x_off=0.5, y_off=0.4):
     left = (iw - cw) * x_off
     top = (ih - ch) * y_off
     return img.crop((round(left), round(top), round(left + cw), round(top + ch)))
+
+
+@st.cache_resource(show_spinner=False)
+def get_session(model: str):
+    from rembg import new_session
+    return new_session(model)
+
+
+@st.cache_data(show_spinner=False, max_entries=30)
+def remove_background_png(data: bytes, model: str) -> bytes:
+    """Remove background; returns a transparent PNG. Cached so it runs once per photo."""
+    from rembg import remove
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
+    img.thumbnail((2000, 2000))  # only shrinks; keeps it fast
+    out = remove(img, session=get_session(model))
+    buf = io.BytesIO()
+    out.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def composite_on_bg(cutout, rgb):
+    """Paste a transparent cut-out on a solid colour background."""
+    cutout = cutout.convert("RGBA")
+    bg = Image.new("RGBA", cutout.size, rgb + (255,))
+    return Image.alpha_composite(bg, cutout).convert("RGB")
 
 
 def grid_size(w_mm, h_mm, margin_mm, gap_mm):
@@ -127,6 +166,7 @@ def main():
             margin = st.number_input("Page margin (mm)", 0.0, 30.0, 5.0, 0.5)
             gap = st.number_input("Gap between photos (mm)", 0.0, 20.0, 2.0, 0.5)
             rotate = st.checkbox("Rotate photos 90° if it fits more per page", value=False)
+            bg_model_name = st.selectbox("Background removal model", list(BG_MODELS.keys()), index=0)
 
     w_mm, h_mm = w * factor, h * factor
     cols, rows = grid_size(w_mm, h_mm, margin, gap)
@@ -142,9 +182,20 @@ def main():
             key = f"{idx}_{f.name}_{f.size}"
             with st.container(border=True):
                 t, s = st.columns([1, 2])
-                original = Image.open(f)
-                t.image(original, caption=f.name, use_container_width=True)
+                original = ImageOps.exif_transpose(Image.open(f)).convert("RGB")
                 count = s.number_input("Number of copies", 0, 500, 4, 1, key=f"n_{key}")
+                remove_bg = s.checkbox("Remove background", key=f"rb_{key}")
+                if remove_bg:
+                    bg_name = s.radio("Background colour", list(BACKGROUNDS.keys()), horizontal=True, key=f"bg_{key}")
+                    try:
+                        with st.spinner("Removing background..."):
+                            png = remove_background_png(f.getvalue(), BG_MODELS[bg_model_name])
+                        original = composite_on_bg(Image.open(io.BytesIO(png)), BACKGROUNDS[bg_name])
+                    except ImportError:
+                        s.error("Background removal needs the 'rembg' and 'onnxruntime' packages (see requirements.txt).")
+                    except Exception as e:
+                        s.error(f"Background removal failed: {e}")
+                t.image(original, caption=f.name, use_container_width=True)
                 with s.expander("Crop / position"):
                     zoom = st.slider("Zoom", 1.0, 3.0, 1.0, 0.05, key=f"z_{key}")
                     x_off = st.slider("Horizontal position", 0.0, 1.0, 0.5, 0.01, key=f"x_{key}")

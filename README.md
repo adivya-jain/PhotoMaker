@@ -16,3 +16,10 @@ Upload a photo -> choose size and count -> download an A4 PDF with photos packed
     docker build -t passport-app .
     docker run -p 8501:8501 passport-app
 On Render: New > Web Service > connect repo > Runtime: Docker.
+
+## Background removal
+- Tick "Remove background" on any photo and pick White, Light blue or Light grey.
+- The AI model downloads automatically the first time it is used (silueta ~43 MB, u2net_human_seg ~170 MB),
+  so the first removal takes longer. Later ones are cached.
+- On Streamlit Community Cloud, if the app runs out of memory, keep the "Fast (silueta)" model.
+- Always check your country's photo rules for the required background colour.
